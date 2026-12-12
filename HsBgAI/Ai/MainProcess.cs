@@ -31,6 +31,18 @@ namespace HsBgAI.Ai
         private GameBattleState _nextState;
         private int _curStateTimes = 0;
         private bool _hasOpitonToDo = true;
+        /// <summary>连续多少次结算后仍报告"对局结束"（结算界面卡住的迹象）</summary>
+        private int _gameOverStuckTimes = 0;
+        /// <summary>第一次没等到结算界面的时间，用于计算已经卡了多久</summary>
+        private DateTime _gameOverStuckSince = DateTime.MinValue;
+        /// <summary>判定结算流程卡死后，忽略 GameState 残留的对局结束标志</summary>
+        private bool _ignoreStaleGameOver = false;
+        /// <summary>已经请求过重启游戏，避免重复 QuitAfter</summary>
+        private bool _gameRestartRequested = false;
+        /// <summary>连续多少次等不到结算界面，就忽略残留的对局结束标志</summary>
+        private const int GameOverStuckLimit = 3;
+        /// <summary>结算界面超过这么久不出现，就直接重启游戏（中控会重新拉起）</summary>
+        private static readonly TimeSpan GameOverStuckRestartAfter = TimeSpan.FromMinutes(10);
         private static readonly string JsonFilePath = Path.Combine(HsBgAI.pluginMainPath, $"Monitor{HsBgAI.monitorSuffix}.json");
         // 与 Utils.SaveErrorJsonData 共用同一把锁，避免后台保存与致命错误保存互相覆盖
         private static readonly object _saveLock = Utils.MonitorJsonLock;
@@ -236,8 +248,19 @@ namespace HsBgAI.Ai
             if (!Running) return;
             if (GameState.Get()?.IsGameOverNowOrPending() == true)
             {
-                LogPrintUtils.Info(Utils.GetCallingMethod(), "切换到回合结束逻辑");
-                _nextState = GameBattleState.GAME_OVER;
+                if (_ignoreStaleGameOver)
+                {
+                    // 结算界面已经确认拿不到，GameState 却仍报告对局结束：
+                    // 继续走 GAME_OVER 会每轮重入结算流程（日志里表现为
+                    // “游戏结束/领取战令”无限重复且再也不开局），这里直接跳过，
+                    // 让状态机回去寻找新对局。
+                    _nextState = GameBattleState.INVALID;
+                }
+                else
+                {
+                    LogPrintUtils.Info(Utils.GetCallingMethod(), "切换到回合结束逻辑");
+                    _nextState = GameBattleState.GAME_OVER;
+                }
             }
             else if (SceneMgr.Get()?.GetMode() == SceneMgr.Mode.FATAL_ERROR)
             {
@@ -352,6 +375,8 @@ namespace HsBgAI.Ai
                 }
 
                 LogPrintUtils.Info(Utils.GetCallingMethod(), "开始寻找战棋游戏");
+                // 已经开始新一轮寻找，说明结算流程恢复正常
+                ClearGameOverStuck();
                 HsBgAI.matchFirstRecord = true;
                 LogPrintUtils.Info(Utils.GetCallingMethod(), "查找比赛......");
                 BotUtils.EnterBattleGrounds(Running);
@@ -703,6 +728,7 @@ namespace HsBgAI.Ai
                 TimeSpan.FromSeconds(30)).SuppressCancellationThrow();
             if (hitbox != null)
             {
+                ClearGameOverStuck();
                 // 记录一些信息
                 if (HsBgAI.matchFirstRecord)
                 {
@@ -737,6 +763,13 @@ namespace HsBgAI.Ai
                     LogPrintUtils.Exception(Utils.GetCallingMethod(), ex);
                 }
             }
+            else
+            {
+                // 30 秒内没有拿到结算界面按钮：GameState 报告对局结束，但界面上
+                // 根本没有结算按钮可点。下一轮 NextStep 又会因为同一个结束状态
+                // 回到 GAME_OVER，形成“游戏结束/领取战令”无限循环且永不开始新对局。
+                MarkGameOverStuck();
+            }
             if (isCanceled)
             {
                 LogPrintUtils.Info(Utils.GetCallingMethod(), "游戏结束方法超时");
@@ -757,6 +790,46 @@ namespace HsBgAI.Ai
             }
             LogPrintUtils.Info(Utils.GetCallingMethod(), "切换到无效状态");
             _nextState = GameBattleState.INVALID;
+        }
+
+        /// <summary>
+        /// 结算界面拿不到时的处理：先忽略 GameState 残留的对局结束标志，
+        /// 长时间仍卡住则重启游戏（由中控重新拉起）。
+        /// </summary>
+        private void MarkGameOverStuck()
+        {
+            _gameOverStuckTimes += 1;
+            if (_gameOverStuckSince == DateTime.MinValue)
+                _gameOverStuckSince = DateTime.Now;
+
+            var stuckFor = DateTime.Now - _gameOverStuckSince;
+            LogPrintUtils.Warning(Utils.GetCallingMethod(),
+                $"未取到结算界面（第 {_gameOverStuckTimes} 次，已持续 {stuckFor.TotalSeconds:F0} 秒）");
+
+            if (!_ignoreStaleGameOver && _gameOverStuckTimes >= GameOverStuckLimit)
+            {
+                _ignoreStaleGameOver = true;
+                LogPrintUtils.Warning(Utils.GetCallingMethod(),
+                    $"连续 {_gameOverStuckTimes} 次结算失败，忽略残留的对局结束状态，重新寻找对局");
+            }
+
+            if (!_gameRestartRequested && stuckFor >= GameOverStuckRestartAfter)
+            {
+                _gameRestartRequested = true;
+                LogPrintUtils.Warning(Utils.GetCallingMethod(),
+                    $"结算流程已卡住 {stuckFor.TotalMinutes:F0} 分钟，重启游戏");
+                Utils.QuitAfter(5000);
+            }
+        }
+
+        /// <summary>
+        /// 结算成功或已开始新对局时，清空卡死计数与忽略标志。
+        /// </summary>
+        private void ClearGameOverStuck()
+        {
+            _gameOverStuckTimes = 0;
+            _gameOverStuckSince = DateTime.MinValue;
+            _ignoreStaleGameOver = false;
         }
 
         /// <summary>
