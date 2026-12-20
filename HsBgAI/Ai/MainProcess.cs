@@ -39,6 +39,8 @@ namespace HsBgAI.Ai
         private bool _ignoreStaleGameOver = false;
         /// <summary>已经请求过重启游戏，避免重复 QuitAfter</summary>
         private bool _gameRestartRequested = false;
+        /// <summary>本局是否已经触发过维持分段自动投降（进入招募回合后投降，每局只触发一次）</summary>
+        private bool _autoConcedeRequested = false;
         /// <summary>连续多少次等不到结算界面，就忽略残留的对局结束标志</summary>
         private const int GameOverStuckLimit = 3;
         /// <summary>结算界面超过这么久不出现，就直接重启游戏（中控会重新拉起）</summary>
@@ -377,6 +379,8 @@ namespace HsBgAI.Ai
                 LogPrintUtils.Info(Utils.GetCallingMethod(), "开始寻找战棋游戏");
                 // 已经开始新一轮寻找，说明结算流程恢复正常
                 ClearGameOverStuck();
+                // 新的一局允许再次触发维持分段自动投降
+                _autoConcedeRequested = false;
                 HsBgAI.matchFirstRecord = true;
                 LogPrintUtils.Info(Utils.GetCallingMethod(), "查找比赛......");
                 BotUtils.EnterBattleGrounds(Running);
@@ -395,25 +399,9 @@ namespace HsBgAI.Ai
         /// <returns></returns>
         private async UniTask ChooseHero()
         {
-            if (HsBgAI.needConcede)
-            {
-                if (HsBgAI.gameStartConcedeTimes > 10)
-                {
-                    HsBgAI.gameStartConcedeTimes = 0;
-                    int prevCap = EffectiveLevelCap;
-                    // 只抬高运行期使用的值，不写回 HsBgAI.cfg（避免静默改用户配置）
-                    _levelCapExtra += 500;
-                    LogPrintUtils.Info(Utils.GetCallingMethod(), $"[对局中] 投降次数超过10次，维持分段临时提升 [ {prevCap} ▲ {EffectiveLevelCap} ]（仅本次运行生效）");
-                }
-                else if (_preState == GameBattleState.FINDING_GAME)
-                {
-                    HsBgAI.gameStartConcedeTimes++;
-                }
-                _nextState = GameBattleState.GAME_OVER;
-                LogPrintUtils.Info(Utils.GetCallingMethod(), "[对局中] 触发自动投降");
-                GameState.Get()?.Concede();
-                return;
-            }
+            // 维持分段不再在选英雄阶段直接投降：此时对局还没真正开始，
+            // Concede() 不会弹出结算界面，插件会卡进「未取到结算界面」的循环。
+            // 改为选完英雄、进入我方招募回合后在 OwnTurn 里再投降（见 TryHandleAutoConcede）。
             _nextState = GameBattleState.CHOOSE_HERO;
             await AsyncUtil.WaitForAsync(async () =>
             {
@@ -499,6 +487,10 @@ namespace HsBgAI.Ai
         {
             _nextState = GameBattleState.OWN_TURN;
 
+            // 维持分段自动投降：等选完英雄、进入我方招募回合（对局真正开始）后再投降，
+            // 这样客户端会正常弹出结算界面并按第 8 名结算
+            if (TryHandleAutoConcede()) return;
+
             // 状态切换检查
             if (TrySwitchToBattlePhase()) return;
 
@@ -517,6 +509,38 @@ namespace HsBgAI.Ai
 
             // 执行游戏操作
             ExecuteGameActions();
+        }
+
+        /// <summary>
+        /// 维持分段自动投降：对局真正开始（进入我方招募回合）后再调用 Concede，
+        /// 让游戏走正常的结算界面与名次结算；选英雄阶段直接 Concede 不会结束对局，
+        /// 会导致反复等不到结算界面最后重启游戏。
+        /// </summary>
+        /// <returns>本回合已触发投降时返回 true</returns>
+        private bool TryHandleAutoConcede()
+        {
+            if (!HsBgAI.needConcede) return false;
+            // 同一局只触发一次（避免结算界面还没出现时下一轮又进来重复计数/重复 Concede）
+            if (_autoConcedeRequested) return false;
+            _autoConcedeRequested = true;
+
+            if (HsBgAI.gameStartConcedeTimes > 10)
+            {
+                HsBgAI.gameStartConcedeTimes = 0;
+                int prevCap = EffectiveLevelCap;
+                // 只抬高运行期使用的值，不写回 HsBgAI.cfg（避免静默改用户配置）
+                _levelCapExtra += 500;
+                LogPrintUtils.Info(Utils.GetCallingMethod(), $"[对局中] 投降次数超过10次，维持分段临时提升 [ {prevCap} ▲ {EffectiveLevelCap} ]（仅本次运行生效）");
+            }
+            else
+            {
+                HsBgAI.gameStartConcedeTimes++;
+            }
+
+            _nextState = GameBattleState.GAME_OVER;
+            LogPrintUtils.Info(Utils.GetCallingMethod(), "[对局中] 触发自动投降");
+            GameState.Get()?.Concede();
+            return true;
         }
 
         /// <summary>
