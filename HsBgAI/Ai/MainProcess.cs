@@ -37,6 +37,8 @@ namespace HsBgAI.Ai
         private DateTime _gameOverStuckSince = DateTime.MinValue;
         /// <summary>判定结算流程卡死后，忽略 GameState 残留的对局结束标志</summary>
         private bool _ignoreStaleGameOver = false;
+        /// <summary>本次对局已经成功处理过结算，避免 GameState 的残留结束标志把状态机反复拉回 GAME_OVER</summary>
+        private bool _gameOverHandled = false;
         /// <summary>已经请求过重启游戏，避免重复 QuitAfter</summary>
         private bool _gameRestartRequested = false;
         /// <summary>本局是否已经触发过维持分段自动投降（进入招募回合后投降，每局只触发一次）</summary>
@@ -57,6 +59,7 @@ namespace HsBgAI.Ai
         /// </summary>
         private static void InitNewGame()
         {
+            Instance._gameOverHandled = false;
             HsBgAI.xpChangedFirstSave = true;
             HsBgAI.endGameScreenFirstSave = true;
             HsBgAI.findingGameFirstSave = false;
@@ -248,7 +251,9 @@ namespace HsBgAI.Ai
         public async UniTask NextStep()
         {
             if (!Running) return;
-            if (GameState.Get()?.IsGameOverNowOrPending() == true)
+            var gameState = GameState.Get();
+            var isGameOver = gameState?.IsGameOverNowOrPending() == true;
+            if (isGameOver && !_gameOverHandled)
             {
                 if (_ignoreStaleGameOver)
                 {
@@ -264,10 +269,18 @@ namespace HsBgAI.Ai
                     _nextState = GameBattleState.GAME_OVER;
                 }
             }
-            else if (SceneMgr.Get()?.GetMode() == SceneMgr.Mode.FATAL_ERROR)
+            else
             {
-                LogPrintUtils.Info(Utils.GetCallingMethod(), "切换到报错逻辑");
-                _nextState = GameBattleState.FATAL_ERROR;
+                if (!isGameOver)
+                {
+                    // GameState 已经真正离开结束态，允许处理下一次结算。
+                    _gameOverHandled = false;
+                }
+                if (SceneMgr.Get()?.GetMode() == SceneMgr.Mode.FATAL_ERROR)
+                {
+                    LogPrintUtils.Info(Utils.GetCallingMethod(), "切换到报错逻辑");
+                    _nextState = GameBattleState.FATAL_ERROR;
+                }
             }
             if (_state != _nextState)
             {
@@ -752,7 +765,6 @@ namespace HsBgAI.Ai
                 TimeSpan.FromSeconds(30)).SuppressCancellationThrow();
             if (hitbox != null)
             {
-                ClearGameOverStuck();
                 // 记录一些信息
                 if (HsBgAI.matchFirstRecord)
                 {
@@ -776,15 +788,21 @@ namespace HsBgAI.Ai
                     {
                         clickTarget.TriggerPress();
                         clickTarget.TriggerRelease();
+                        // 结算界面点击成功后，GameState 的结束标志可能还会残留一段时间。
+                        // 标记本次结算已处理，避免 NextStep 立刻再次进入 GameOver 循环。
+                        _gameOverHandled = true;
+                        ClearGameOverStuck();
                     }
                     else
                     {
                         LogPrintUtils.Info(Utils.GetCallingMethod(), "结算按钮已失效，跳过点击");
+                        MarkGameOverStuck();
                     }
                 }
                 catch (Exception ex)
                 {
                     LogPrintUtils.Exception(Utils.GetCallingMethod(), ex);
+                    MarkGameOverStuck();
                 }
             }
             else
