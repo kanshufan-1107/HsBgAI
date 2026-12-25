@@ -1,5 +1,13 @@
 namespace HsBgAI.Mapping
 {
+    /// <summary>每日/每周任务表格的一行（任务说明、进度、奖励）</summary>
+    public class QuestInfo
+    {
+        public string Description = "";
+        public string Progress = "";
+        public string Reward = "";
+    }
+
     public class GameInfo
     {
         public bool UpdateRequired = false;
@@ -17,6 +25,10 @@ namespace HsBgAI.Mapping
         public string StandardInfo = "";
         public string WildInfo = "";
         public string TwistInfo = "";
+        /// <summary>每日任务列表（任务说明 / 进度 / 奖励）</summary>
+        public System.Collections.Generic.List<QuestInfo> DailyQuests = new System.Collections.Generic.List<QuestInfo>();
+        /// <summary>每周任务列表（任务说明 / 进度 / 奖励）</summary>
+        public System.Collections.Generic.List<QuestInfo> WeeklyQuests = new System.Collections.Generic.List<QuestInfo>();
 
         private long _allRunTime = 0;
         private int _perHourXp = 0;

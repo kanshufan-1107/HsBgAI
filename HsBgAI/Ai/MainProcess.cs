@@ -7,6 +7,7 @@ using HsBgAI.Firestone;
 using HsBgAI.Mapping;
 using HsBgAI.Tools;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using static HsBgAI.PluginConfig;
 
 namespace HsBgAI.Ai
@@ -100,11 +101,20 @@ namespace HsBgAI.Ai
                 if (File.Exists(JsonFilePath))
                 {
                     var json = Utils.ReadAllTextShared(JsonFilePath);
-                    var gameInfoObj = JsonConvert.DeserializeObject<GameInfo>(json);
+                    var jsonObj = JObject.Parse(json);
+                    // 兼容过渡版本把任务存成字符串的 Monitor 文件，避免反序列化失败导致历史统计读不回来
+                    foreach (var key in new[] { "DailyQuests", "WeeklyQuests" })
+                    {
+                        if (jsonObj[key] != null && jsonObj[key].Type != JTokenType.Array)
+                            jsonObj.Remove(key);
+                    }
+                    var gameInfoObj = jsonObj.ToObject<GameInfo>();
                     if (gameInfoObj != null)
                     {
                         gameInfo.AllRunTime = gameInfoObj.AllRunTime;
                         gameInfo.AllGetXp = gameInfoObj.AllGetXp;
+                        gameInfo.DailyQuests = gameInfoObj.DailyQuests ?? new List<QuestInfo>();
+                        gameInfo.WeeklyQuests = gameInfoObj.WeeklyQuests ?? new List<QuestInfo>();
                     }
                     LogPrintUtils.Info(Utils.GetCallingMethod(), "游戏信息加载成功");
                 }
@@ -1012,6 +1022,11 @@ namespace HsBgAI.Ai
                 int top4Finishes = (int)Top4Finishes - 1;
                 int rating = BaconLobbyMgr.Get()?.GetBattlegroundsActiveGameModeRating() ?? 0;
                 newObj.BattlegroundsInfo = $"{rating} {HeroesPickedCount.Sum()}场 前四: {top4Finishes}";
+                // 每日/每周任务（任务说明 / 进度 / 奖励）；取不到时沿用上一次结果，避免被空列表覆盖
+                var dailyQuests = BotUtils.GetQuestInfos(Assets.QuestPool.QuestPoolType.DAILY);
+                newObj.DailyQuests = dailyQuests.Count > 0 ? dailyQuests : (gameInfo.DailyQuests ?? new List<QuestInfo>());
+                var weeklyQuests = BotUtils.GetQuestInfos(Assets.QuestPool.QuestPoolType.WEEKLY);
+                newObj.WeeklyQuests = weeklyQuests.Count > 0 ? weeklyQuests : (gameInfo.WeeklyQuests ?? new List<QuestInfo>());
             }
             return newObj;
         }

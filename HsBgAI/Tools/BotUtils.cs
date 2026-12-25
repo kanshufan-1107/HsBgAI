@@ -7,6 +7,7 @@ using Hearthstone.DataModels;
 using Hearthstone.Progression;
 using Hearthstone.UI;
 using HsBgAI.Enums;
+using HsBgAI.Mapping;
 using HsBgAI.Firestone;
 using HsFirestone.Models;
 using PegasusShared;
@@ -450,6 +451,58 @@ namespace HsBgAI.Tools
             }
             return canPlayCount > 0;
         }
+
+        /// <summary>
+        /// 获取当前进行中的任务（每日/每周），供 Monitor JSON 与通知表格展示。
+        /// 每项包含任务说明、进度、奖励；取不到任务数据时返回空列表，由调用方保留上一次的值。
+        /// </summary>
+        public static List<QuestInfo> GetQuestInfos(QuestPool.QuestPoolType poolType)
+        {
+            var quests = new List<QuestInfo>();
+            try
+            {
+                QuestManager questManager = QuestManager.Get();
+                if (questManager == null) return quests;
+                QuestListDataModel questList = questManager.CreateActiveQuestsDataModel(
+                    poolType, QuestPool.RewardTrackType.GLOBAL, true);
+                if (questList?.Quests == null) return quests;
+
+                foreach (QuestDataModel item in questList.Quests)
+                {
+                    if (item == null || item.QuestId <= 0 || item.Quota <= 0) continue;
+
+                    var desc = CleanQuestCell(item.Description);
+                    if (desc.Length == 0) desc = CleanQuestCell(item.Name);
+                    if (desc.Length == 0) continue;
+
+                    var progress = CleanQuestCell(item.ProgressMessage);
+                    if (progress.Length == 0) progress = $"{item.Progress}/{item.Quota}";
+
+                    // 奖励优先用奖励列表的本地化描述；有奖励轨道经验时补上，已包含经验数字则不重复
+                    var reward = CleanQuestCell(item.Rewards?.Description);
+                    if (item.RewardTrackXp > 0)
+                    {
+                        var xpText = $"{item.RewardTrackXp} 经验";
+                        if (reward.Length == 0)
+                            reward = xpText;
+                        else if (reward.IndexOf(item.RewardTrackXp.ToString(), StringComparison.Ordinal) < 0)
+                            reward += "、" + xpText;
+                    }
+                    if (reward.Length == 0) reward = "—";
+
+                    quests.Add(new QuestInfo { Description = desc, Progress = progress, Reward = reward });
+                }
+            }
+            catch (Exception ex)
+            {
+                LogPrintUtils.Warning(Utils.GetCallingMethod(), $"获取任务信息失败：{ex.Message}");
+            }
+            return quests;
+        }
+
+        /// <summary>清理任务表格单元格：去首尾空白、换行和竖线（避免破坏 Markdown 表格）。</summary>
+        private static string CleanQuestCell(string text)
+            => (text ?? "").Trim().Replace("\r", " ").Replace("\n", " ").Replace("|", "｜");
 
         /// <summary>
         /// 刷新未完成的任务

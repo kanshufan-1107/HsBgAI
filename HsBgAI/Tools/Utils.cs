@@ -7,6 +7,7 @@ using HsBgAI.Ai;
 using HsBgAI.Enums;
 using HsBgAI.Mapping;
 using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
 using UnityEngine;
 using static Assets.Global;
 
@@ -128,7 +129,14 @@ namespace HsBgAI.Tools
                     if (File.Exists(jsonFile))
                     {
                         string jsonStr = ReadAllTextShared(jsonFile);
-                        gameInfo = JsonConvert.DeserializeObject<GameInfo>(jsonStr) ?? new GameInfo();
+                        // 兼容过渡版本把任务存成字符串的 Monitor 文件，避免反序列化失败导致错误标志写不进去
+                        var jsonObj = JObject.Parse(jsonStr);
+                        foreach (var key in new[] { "DailyQuests", "WeeklyQuests" })
+                        {
+                            if (jsonObj[key] != null && jsonObj[key].Type != JTokenType.Array)
+                                jsonObj.Remove(key);
+                        }
+                        gameInfo = jsonObj.ToObject<GameInfo>() ?? new GameInfo();
                     }
                     else
                     {
