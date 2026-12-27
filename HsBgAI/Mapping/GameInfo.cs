@@ -1,11 +1,26 @@
 namespace HsBgAI.Mapping
 {
-    /// <summary>每日/每周任务表格的一行（任务说明、进度、奖励）</summary>
+    /// <summary>每日/每周任务表格的一行（任务说明、进度、奖励）；旅途任务额外带 Title/Note/Objectives</summary>
     public class QuestInfo
     {
         public string Description = "";
         public string Progress = "";
         public string Reward = "";
+        /// <summary>旅途任务标题（如「荡平战场」）；每日/每周任务为空</summary>
+        public string Title = "";
+        /// <summary>旅途任务附加说明（如「(计数加成：...)」）；每日/每周任务为空</summary>
+        public string Note = "";
+        /// <summary>旅途任务分项目标：每个目标含进度/说明，分隔项（或/和）放在 Connector；每日/每周任务为空列表</summary>
+        public System.Collections.Generic.List<JourneyObjective> Objectives = new System.Collections.Generic.List<JourneyObjective>();
+    }
+
+    /// <summary>旅途任务的一个目标项或连接词（或/和）</summary>
+    public class JourneyObjective
+    {
+        public string Progress = "";
+        public string Description = "";
+        /// <summary>非空表示这是目标之间的连接词（或/和），Progress/Description 为空</summary>
+        public string Connector = "";
     }
 
     public class GameInfo

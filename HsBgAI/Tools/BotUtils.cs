@@ -646,26 +646,58 @@ namespace HsBgAI.Tools
                             || state == SpjMissionState.INVALID)
                             continue;
 
-                        var nameText = CleanQuestCell(model.Name);
-                        var descText = CleanQuestCell(model.Description);
-                        string desc;
-                        if (nameText.Length == 0) desc = descText;
-                        else if (descText.Length == 0) desc = nameText;
-                        else if (descText.IndexOf(nameText, StringComparison.Ordinal) >= 0) desc = descText;
-                        else desc = $"{nameText}：{descText}";
-                        if (desc.Length == 0) desc = "旅途任务";
-
-                        // 进度：各 StatProgress 的 "当前/目标"（Validator 的 AND/OR 项也带一段文本），用空格连接
+                        var titleText = CleanQuestCell(model.Name);
+                        // 任务说明取各目标的 StatProgress 描述（ProgressText[1]，如「将10张套牌之外的牌置入你的手牌。」），
+                        // 「或 / 和」分隔项（Type=OR/AND）保留在目标之间；model.Description 是故事旁白，不是任务要求，不再使用
+                        var objectives = new List<JourneyObjective>();
+                        var objectiveParts = new List<string>();
                         var progressParts = new List<string>();
                         if (model.Stats != null)
                         {
                             foreach (var stat in model.Stats)
                             {
                                 if (stat?.ProgressText == null || stat.ProgressText.Count == 0) continue;
-                                var text = CleanQuestCell(stat.ProgressText[0]);
-                                if (text.Length > 0) progressParts.Add(text);
+                                var progressText = CleanQuestCell(stat.ProgressText[0]);
+                                bool isConnector = stat.Type == "OR" || stat.Type == "AND";
+                                if (isConnector)
+                                {
+                                    // 校验器分隔项：ProgressText 只有「或」/「和」
+                                    if (progressText.Length > 0)
+                                    {
+                                        objectives.Add(new JourneyObjective { Connector = progressText });
+                                        progressParts.Add(progressText);
+                                        objectiveParts.Add(progressText);
+                                    }
+                                    continue;
+                                }
+
+                                var descriptor = stat.ProgressText.Count > 1
+                                    ? CleanQuestCell(stat.ProgressText[1])
+                                    : "";
+                                if (progressText.Length == 0 && descriptor.Length == 0) continue;
+                                objectives.Add(new JourneyObjective
+                                {
+                                    Progress = progressText,
+                                    Description = descriptor
+                                });
+                                if (progressText.Length > 0)
+                                    progressParts.Add(progressText);
+                                if (descriptor.Length > 0)
+                                    objectiveParts.Add(descriptor);
                             }
                         }
+                        var objectiveDesc = string.Join(" ", objectiveParts);
+                        string desc;
+                        if (titleText.Length > 0 && objectiveDesc.Length > 0)
+                            desc = $"{titleText}：{objectiveDesc}";
+                        else if (titleText.Length > 0)
+                            desc = titleText;
+                        else if (objectiveDesc.Length > 0)
+                            desc = objectiveDesc;
+                        else
+                            desc = "旅途任务";
+
+                        // 进度：各 StatProgress 的 "当前/目标"（Validator 的 AND/OR 分隔项带「或」/「和」），用空格连接
                         var progress = string.Join(" ", progressParts);
                         var stateText = state switch
                         {
@@ -691,7 +723,18 @@ namespace HsBgAI.Tools
                         }
                         var reward = rewards.Count > 0 ? string.Join("、", rewards) : "—";
 
-                        quests.Add(new QuestInfo { Description = desc, Progress = progress, Reward = reward });
+                        // 旅途任务补充说明（计数加成等，例如「(计数加成：黑暗帝国+1，乱斗模式+1，排名对战+1)」）
+                        var noteText = CleanQuestCell(model.MultiQuotaContextDescription);
+
+                        quests.Add(new QuestInfo
+                        {
+                            Description = desc,
+                            Progress = progress,
+                            Reward = reward,
+                            Title = titleText,
+                            Note = noteText,
+                            Objectives = objectives
+                        });
                     }
                     catch (Exception ex)
                     {
