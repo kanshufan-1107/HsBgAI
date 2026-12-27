@@ -94,6 +94,16 @@ namespace HsBgAI.Firestone
         }
 
         /// <summary>
+        /// 获取卡牌统计评分（Firestone averagePlacement，数值越低越好）。
+        /// 本地 CardStats.json 未加载或未收录该卡牌时返回 null。
+        /// </summary>
+        public double? GetCardRating(string cardId)
+        {
+            if (string.IsNullOrEmpty(cardId) || _cardStatDict == null) return null;
+            return _cardStatDict.TryGetValue(cardId, out var stat) ? stat.averagePlacement : null;
+        }
+
+        /// <summary>
         /// 获取选择卡牌的最合适的卡牌
         /// </summary>
         /// <param name="choices"></param>

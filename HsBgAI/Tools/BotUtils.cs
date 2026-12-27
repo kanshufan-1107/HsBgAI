@@ -17,6 +17,9 @@ namespace HsBgAI.Tools
 {
     public class BotUtils
     {
+        /// <summary>上一次打印的手牌签名（用于只在手牌变化时输出手牌列表，避免重复刷日志）</summary>
+        private static string _lastHandLogSignature = "";
+
         /// <summary>
         /// 判断当前是否投降
         /// </summary>
@@ -218,6 +221,64 @@ namespace HsBgAI.Tools
             return true;
         }
 
+        /// <summary>获取卡牌 Firestone 评分（averagePlacement，越低越好）；无数据返回 null</summary>
+        private static double? GetCardRating(Card card)
+            => FirestoneClient.Instance.GetCardRating(card?.GetEntity()?.GetCardId());
+
+        private static string FormatRating(double? rating)
+            => rating.HasValue ? $"（评分 {rating.Value:F2}）" : "";
+
+        private static List<TAG_RACE> GetRacesSafe(Entity entity)
+        {
+            try { return entity?.GetRaces() ?? new List<TAG_RACE>(); }
+            catch { return new List<TAG_RACE>(); }
+        }
+
+        /// <summary>
+        /// 购买优先级评分（越低越优先）：优先买 Firestone 评分高的牌；
+        /// 与场上已有种族（至少 2 个同种族随从）配合的随从略微加分；没评分数据的牌用中性值。
+        /// </summary>
+        private static double GetPurchaseScore(Card card)
+        {
+            var entity = card?.GetEntity();
+            double score = GetCardRating(card) ?? 4.2;
+            if (entity != null && entity.IsMinion())
+            {
+                var races = GetRacesSafe(entity);
+                if (races.Count > 0)
+                {
+                    var ownMinions = GameInfoUtils.OwnMinions;
+                    if (ownMinions != null)
+                    {
+                        foreach (var race in races)
+                        {
+                            int same = ownMinions.Count(m =>
+                            {
+                                var me = m?.GetEntity();
+                                if (me == null || me == entity) return false;
+                                return GetRacesSafe(me).Contains(race);
+                            });
+                            if (same >= 2) score -= 0.2;
+                        }
+                    }
+                }
+            }
+            return score;
+        }
+
+        /// <summary>
+        /// 明显不值得买的牌：评分很差（后 5% 左右），且当前已是中后期、场面已有一定数量随从时不再买，
+        /// 把铸币留给刷新。前期或场面少时仍允许买来填场面。
+        /// </summary>
+        private static bool IsWorthlessPurchase(double? rating)
+        {
+            if (!rating.HasValue) return false;
+            if (rating.Value < 4.3) return false;
+            var ownMinions = GameInfoUtils.OwnMinions;
+            if ((ownMinions?.Count ?? 0) < 5) return false;
+            return GameInfoUtils.BattleTurnCounter >= 6;
+        }
+
         /// <summary>
         /// 购买卡牌
         /// </summary>
@@ -228,8 +289,19 @@ namespace HsBgAI.Tools
             List<Card> buyCards = GameInfoUtils.GetBuyOrSellCards(1);
             if (buyCards == null || buyCards.Count == 0)
                 return false;
-            foreach (Card card in buyCards)
+
+            // 按质量排序后再买，不再从商店左边第一个无脑点
+            var candidates = buyCards
+                .Select((card, index) => new { card, index, rating = GetCardRating(card), score = GetPurchaseScore(card) })
+                .OrderBy(x => x.score)
+                .ThenBy(x => x.index)
+                .ToList();
+
+            foreach (var candidate in candidates)
             {
+                var card = candidate.card;
+                if (IsWorthlessPurchase(candidate.rating))
+                    continue;
                 int optionIndex = GameInfoUtils.GetOptionIndexFromCard(options, card);
                 if (optionIndex < 0)
                     continue;
@@ -243,7 +315,7 @@ namespace HsBgAI.Tools
                     continue;
                 }
                 var targetEntity = gameState.GetEntity(targetEntityId);
-                LogPrintUtils.Info(Utils.GetCallingMethod(), $"购买卡牌【{targetEntity.GetName()}】");
+                LogPrintUtils.Info(Utils.GetCallingMethod(), $"购买卡牌【{targetEntity.GetName()}】{FormatRating(candidate.rating)}");
                 SubmitOption(gameState, optionIndex, targetEntityId, subOptionId);
                 return true;
             }
@@ -265,7 +337,8 @@ namespace HsBgAI.Tools
             if (ownMinions.Count < 7 || !ownHands.Any(x => x.GetEntity().IsMinion()))
                 return false;
 
-            foreach (Card card in sellCards)
+            // 优先从最不值得留的随从开始尝试卖出（身材差、评分低、无关键词）
+            foreach (Card card in sellCards.OrderBy(GetSellPriority))
             {
                 if (TrySellCard(gameState, options, card))
                     return true;
@@ -274,7 +347,31 @@ namespace HsBgAI.Tools
         }
 
         /// <summary>
-        /// 尝试卖出指定卡牌（卖身材最小的）
+        /// 卖出优先级评分（越低越先卖）：身材越小越先卖；评分高的核心牌、带圣盾/嘲讽/亡语/复生/剧毒/风怒的随从
+        /// 加权保留，避免只按攻+血把核心怪卖掉。
+        /// </summary>
+        private static double GetSellPriority(Card card)
+        {
+            var e = card?.GetEntity();
+            if (e == null) return double.MaxValue;
+            int atk = e.GetRealTimeAttack();
+            int hp = e.GetCurrentHealth();
+            if (hp <= 0) hp = e.GetHealth();
+            double score = atk + hp;
+            var rating = FirestoneClient.Instance.GetCardRating(e.GetCardId());
+            if (rating.HasValue)
+                score += (4.0 - rating.Value) * 2.0;
+            if (e.HasDivineShield()) score += 2;
+            if (e.HasTaunt()) score += 1;
+            if (e.HasDeathrattle()) score += 2;
+            if (e.HasReborn()) score += 1.5;
+            if (e.IsPoisonous()) score += 2;
+            if (e.HasWindfury()) score += 2;
+            return score;
+        }
+
+        /// <summary>
+        /// 尝试卖出指定卡牌（卖身材最差、评分最低的随从）
         /// </summary>
         /// <param name="gameState"></param>
         /// <param name="options"></param>
@@ -285,10 +382,10 @@ namespace HsBgAI.Tools
             int optionIndex = GameInfoUtils.GetOptionIndexFromCard(options, card);
             if (optionIndex < 0) return false;
 
-            // 卖怪卖身材最小的，必须有目标
+            // 卖怪优先卖身材小、评分低、没有关键词的随从，尽量保住核心牌
             if (!GameInfoUtils.PlayOption(options[optionIndex], out int targetEntityId, out int subOptionId, cardsList =>
             {
-                cardsList = [.. cardsList.OrderBy(c => c.GetEntity().GetCurrentHealth() + c.GetEntity().GetATK())];
+                cardsList = [.. cardsList.OrderBy(GetSellPriority)];
                 var result = cardsList.FirstOrDefault();
                 return (result != null, result);
             }))
@@ -315,8 +412,16 @@ namespace HsBgAI.Tools
             var ownMinions = GameInfoUtils.OwnMinions;
             if (ownMinions == null || GameInfoUtils.EnemyMinions == null)
                 return false;
-            foreach (Card ownHandCard in ownHands.Where(c => c != null))
+            // 按 Firestone 评分从好到差出牌，同评分保持原手牌顺序
+            var handCandidates = ownHands
+                .Where(c => c != null)
+                .Select((c, index) => new { card = c, index, rating = GetCardRating(c) })
+                .OrderBy(x => x.rating ?? double.MaxValue)
+                .ThenBy(x => x.index)
+                .ToList();
+            foreach (var candidate in handCandidates)
             {
+                Card ownHandCard = candidate.card;
                 var entity = ownHandCard.GetEntity();
                 if (entity == null)
                 {
@@ -326,7 +431,9 @@ namespace HsBgAI.Tools
                 if (ownMinions.Count >= 7 && entity.IsMinion())
                 {
                     LogPrintUtils.Info(Utils.GetCallingMethod(), "场面满了，先卖一个随从");
-                    SellCardWhenFull();
+                    // 卖出后本轮的 options 快照已过期，先返回，下一轮重新取选项再出牌
+                    if (SellCardWhenFull())
+                        return true;
                 }
 
                 int optionIndex = GameInfoUtils.GetOptionIndexFromCard(options, ownHandCard);
@@ -335,15 +442,20 @@ namespace HsBgAI.Tools
 
                 if (!GameInfoUtils.PlayOption(options[optionIndex], out int targetEntityId, out int subOptionId, cards =>
                 {
-                    var result = cards.FirstOrDefault();
-                    return (true, result);
+                    // 优先己方场面/手牌目标，按增益类型挑收益最高的；没有可用己方目标时返回 null 跳过该牌，
+                    // 避免把增益打到对方或酒馆商店的随从上
+                    var result = GameInfoUtils.ChooseBestTarget(ownHandCard, cards);
+                    return (result != null, result);
                 }))
                 {
                     continue;
                 }
                 var targetEntity = gameState.GetEntity(targetEntityId);
-                var targetInfo = targetEntity != null ? $" 目标【{targetEntity.GetName()}】" : "";
-                LogPrintUtils.Info(Utils.GetCallingMethod(), $"使用卡牌【{entity.GetName()}】{targetInfo}");
+                var targetCard = targetEntity?.GetCard();
+                var targetInfo = targetEntity != null
+                    ? $" 目标【{targetEntity.GetName()}·{GameInfoUtils.DescribeTargetPosition(targetCard)}】"
+                    : "";
+                LogPrintUtils.Info(Utils.GetCallingMethod(), $"使用卡牌【{entity.GetName()}】{FormatRating(candidate.rating)}{targetInfo}");
                 SubmitOption(gameState, optionIndex, targetEntityId, subOptionId);
                 return true;
             }
@@ -385,7 +497,7 @@ namespace HsBgAI.Tools
             if (!GameInfoUtils.PlayOption(options[optionIndex], out int targetEntityId, out int subOptionId, cards =>
             {
                 var result = GameInfoUtils.GetBestTargetByUseHeroPower(cards);
-                return (true, result);
+                return (result != null, result);
             }))
             {
                 return false;
@@ -393,7 +505,8 @@ namespace HsBgAI.Tools
             if (ownHeroAbility.GetEntity().GetCardId() == "BG20_HERO_301p" && options.Count < 2)
                 return false;
             var targetEntity = gameState.GetEntity(targetEntityId);
-            LogPrintUtils.Info(Utils.GetCallingMethod(), $"使用英雄技能【{ownHeroAbility.GetEntity().GetName()}】 目标 【{targetEntity?.GetName()}】");
+            var targetPos = targetEntity != null ? $"（{GameInfoUtils.DescribeTargetPosition(targetEntity.GetCard())}）" : "";
+            LogPrintUtils.Info(Utils.GetCallingMethod(), $"使用英雄技能【{ownHeroAbility.GetEntity().GetName()}】 目标 【{targetEntity?.GetName()}】{targetPos}");
             SubmitOption(gameState, optionIndex, targetEntityId, -1);
             return true;
         }
@@ -412,44 +525,43 @@ namespace HsBgAI.Tools
             }
             var hands = GameInfoUtils.OwnHands;
             if (hands == null || hands.Count == 0) return false;
-            foreach (var item in hands)
+
+            // 只在手牌变化时打印手牌，避免每次检测都重复输出
+            var handSignature = string.Join(",", hands.Select(item => item?.GetEntity()?.GetCardId() ?? ""));
+            if (handSignature != _lastHandLogSignature)
             {
-                var entity = item.GetEntity();
-                if (entity == null) continue;
-                LogPrintUtils.Info(Utils.GetCallingMethod(), $"手牌 {entity.GetCardId()} {entity.GetName()}");
+                _lastHandLogSignature = handSignature;
+                foreach (var item in hands)
+                {
+                    var entity = item.GetEntity();
+                    if (entity == null) continue;
+                    LogPrintUtils.Info(Utils.GetCallingMethod(), $"手牌 {entity.GetCardId()} {entity.GetName()}");
+                }
             }
+
             var optionsPacket = gameState.GetOptionsPacket();
             if (optionsPacket == null) return false;
             var options = optionsPacket.List;
-            if (options == null)
-                return false;
-            int canPlayCount = 0;
+            if (options == null) return false;
+
             foreach (var ownHandCard in hands)
             {
                 if (!GameInfoUtils.CardIsCanBeUsed(ownHandCard)) continue;
                 int optionIndex = GameInfoUtils.GetOptionIndexFromCard(options, ownHandCard);
-                if (optionIndex < 0)
-                    continue;
-                var option = options[optionIndex];
-                // 如果有subOption
-                if (option.Subs != null && option.Subs.Count != 0)
-                {
-                    for (int i = 0; i < option.Subs.Count; i++)
+                if (optionIndex < 0) continue;
+
+                // 与 PlayCard 使用同一套判断：需要目标时必须能选到可用的己方目标才算能出，
+                // 避免只有对方/酒馆目标时误判“有牌可出”而空转到回合结束
+                if (GameInfoUtils.PlayOption(options[optionIndex], out _, out _, cards =>
                     {
-                        // 如果不需要目标，直接释放
-                        if (option.Subs[i].Targets.Count == 0)
-                            canPlayCount++;
-                        foreach (var target in option.Subs[i].Targets)
-                        {
-                            if (option.Subs[i].IsValidTarget(target.ID))
-                            {
-                                canPlayCount++;
-                            }
-                        }
-                    }
+                        var target = GameInfoUtils.ChooseBestTarget(ownHandCard, cards);
+                        return (target != null, target);
+                    }))
+                {
+                    return true;
                 }
             }
-            return canPlayCount > 0;
+            return false;
         }
 
         /// <summary>

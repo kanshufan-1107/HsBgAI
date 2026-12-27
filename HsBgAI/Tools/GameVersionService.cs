@@ -486,7 +486,8 @@ namespace HsBgAI.Tools
                     Source = source,
                     UpdatedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
                 };
-                File.WriteAllText(CachePath, JsonConvert.SerializeObject(model, Formatting.Indented));
+                // 新版炉石自带的 Newtonsoft.Json 是精简版，没有 SerializeObject(object, Formatting) 重载
+                File.WriteAllText(CachePath, JsonConvert.SerializeObject(model, Utils.IndentedJsonSettings));
             }
             catch (Exception ex)
             {

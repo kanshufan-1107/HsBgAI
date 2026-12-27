@@ -32,6 +32,10 @@ namespace HsBgAI.Ai
         private GameBattleState _nextState;
         private int _curStateTimes = 0;
         private bool _hasOpitonToDo = true;
+        /// <summary>上次检查手牌是否有可出牌的时间（招募回合循环 300ms 一次，按时间节流）</summary>
+        private DateTime _lastActionCheckUtc = DateTime.MinValue;
+        /// <summary>上次输出“已无操作可执行”日志的时间（避免 300ms 循环刷屏）</summary>
+        private DateTime _lastNoActionLogUtc = DateTime.MinValue;
         /// <summary>连续多少次结算未完成（拿不到结算按钮，或点击后仍停留在对局结束状态）</summary>
         private int _gameOverStuckTimes = 0;
         /// <summary>第一次结算未完成的时间，用于计算已经卡了多久</summary>
@@ -116,6 +120,13 @@ namespace HsBgAI.Ai
                         gameInfo.DailyQuests = gameInfoObj.DailyQuests ?? new List<QuestInfo>();
                         gameInfo.WeeklyQuests = gameInfoObj.WeeklyQuests ?? new List<QuestInfo>();
                         gameInfo.JourneyQuests = gameInfoObj.JourneyQuests ?? new List<QuestInfo>();
+                        // 状态诊断字段（中控命令通道用）；Paused 不持久化，重启后恢复未暂停
+                        gameInfo.State = gameInfoObj.State ?? "";
+                        gameInfo.LastProgressAt = gameInfoObj.LastProgressAt ?? "";
+                        gameInfo.StuckCount = gameInfoObj.StuckCount;
+                        gameInfo.LastError = gameInfoObj.LastError ?? "";
+                        gameInfo.CommandAckSeq = gameInfoObj.CommandAckSeq;
+                        gameInfo.LastCommand = gameInfoObj.LastCommand ?? "";
                     }
                     LogPrintUtils.Info(Utils.GetCallingMethod(), "游戏信息加载成功");
                 }
@@ -140,7 +151,9 @@ namespace HsBgAI.Ai
             {
                 try
                 {
-                    var json = JsonConvert.SerializeObject(gameInfo, Formatting.Indented);
+                    // 新版炉石自带的 Newtonsoft.Json 是精简版，没有 SerializeObject(object, Formatting) 重载，
+                    // 改用仍保留的 SerializeObject(object, JsonSerializerSettings) 并设置 Formatting
+                    var json = JsonConvert.SerializeObject(gameInfo, Utils.IndentedJsonSettings);
                     Utils.WriteTextAtomic(JsonFilePath, json);
                 }
                 catch (Exception ex)
@@ -163,7 +176,7 @@ namespace HsBgAI.Ai
                 {
                     try
                     {
-                        string json = JsonConvert.SerializeObject(gameInfo, Formatting.Indented);
+                        string json = JsonConvert.SerializeObject(gameInfo, Utils.IndentedJsonSettings);
                         if (Utils.WriteTextAtomic(JsonFilePath, json))
                         {
                             _lastSaveTime = now;
@@ -222,15 +235,22 @@ namespace HsBgAI.Ai
                 {
                     try
                     {
-                        await NextStep();
+                        // 中控 Pause 命令：保留循环与连接，只是不推进状态机；Resume 后继续
+                        if (!HsBgAI.paused)
+                            await NextStep();
                     }
                     catch (Exception ex)
                     {
                         // NextStep 内部的 try 只包住状态 switch，前置判断（GameState/SceneMgr）抛异常时
                         // 会直接结束本循环，导致 AI 静默停摆（只能手动 F9 重启）。这里兜底并留日志。
                         LogPrintUtils.Exception(Utils.GetCallingMethod(), ex);
+                        SetMonitorError($"{ex.GetType().Name}: {ex.Message}");
                     }
-                    await UniTask.Delay(1000);
+                    // 招募回合操作多、节奏快，间隔缩到 300ms；其它状态保持 1 秒；
+                    // 提交操作后会等服务器下发新选项包再继续（见 OwnTurn），不会重复提交过期选项
+                    var delayMs = HsBgAI.paused ? 500
+                        : _state == GameBattleState.OWN_TURN ? 300 : 1000;
+                    await UniTask.Delay(delayMs);
                 }
                 if (!Running)
                 {
@@ -302,6 +322,8 @@ namespace HsBgAI.Ai
                 _state = _nextState;
                 _curStateTimes = 0;
                 LogPrintUtils.Info(Utils.GetCallingMethod(), $"现在是 {Utils.TranslateBattleGroundState(_state)} 状态");
+                // 状态推进即写 Monitor 的 State / LastProgressAt / StuckCount，供中控做健康诊断
+                RefreshMonitorDiagnostics(true);
             }
             else
             {
@@ -565,8 +587,43 @@ namespace HsBgAI.Ai
             // 操作可行性检查
             if (!ShouldExecuteActions()) return;
 
-            // 执行游戏操作
-            ExecuteGameActions();
+            // 执行游戏操作；成功提交后等服务器下发新选项包（ID 变化）再进入下一步
+            int optionsPacketId = GetOptionsPacketId();
+            if (ExecuteGameActions())
+            {
+                await WaitForOptionsRefresh(optionsPacketId);
+            }
+        }
+
+        private static int GetOptionsPacketId()
+        {
+            try { return GameState.Get()?.GetOptionsPacket()?.ID ?? -1; }
+            catch { return -1; }
+        }
+
+        /// <summary>
+        /// 提交操作后等待选项包刷新（选项包 ID 变化），最多等 1.5 秒。
+        /// 正常服务器 100~300ms 内就会下发新选项，比固定 1 秒更快，也避免用过期选项重复提交。
+        /// </summary>
+        private async UniTask WaitForOptionsRefresh(int previousPacketId)
+        {
+            if (previousPacketId < 0) return;
+            const int maxWaitMs = 1500;
+            int waited = 0;
+            try
+            {
+                while (Running && !HsBgAI.paused && _nextState == GameBattleState.OWN_TURN && waited < maxWaitMs)
+                {
+                    var packet = GameState.Get()?.GetOptionsPacket();
+                    if (packet == null || packet.ID != previousPacketId) return;
+                    await UniTask.Delay(100);
+                    waited += 100;
+                }
+            }
+            catch
+            {
+                // 场景切换/对局结束瞬间查不到选项包，直接返回由下一轮状态机处理
+            }
         }
 
         /// <summary>
@@ -679,8 +736,11 @@ namespace HsBgAI.Ai
         {
             if (_hasOpitonToDo) return true;
 
-            // 每10次检查一次可用操作
-            if (_curStateTimes % 10 != 0) return false;
+            // 招募回合主循环约 300ms 一次，按时间节流：约 0.8 秒最多检查一次手牌，
+            // 不再用“每 10 次循环才检查”的计数方式（原来 1 秒一次等于 10 秒才检查一次）
+            var now = DateTime.UtcNow;
+            if ((now - _lastActionCheckUtc).TotalMilliseconds < 800) return false;
+            _lastActionCheckUtc = now;
 
             bool hasAction = GameInfoUtils.OwnHands.Any(item =>
                 item.GetEntity()?.GetCard() is { } card &&
@@ -694,15 +754,19 @@ namespace HsBgAI.Ai
                 return true;
             }
 
-            LogPrintUtils.Info(Utils.GetCallingMethod(), $"已无操作可执行{_curStateTimes}");
+            if ((now - _lastNoActionLogUtc).TotalSeconds >= 10)
+            {
+                _lastNoActionLogUtc = now;
+                LogPrintUtils.Info(Utils.GetCallingMethod(), $"已无操作可执行{_curStateTimes}");
+            }
             return false;
         }
 
         /// <summary>
         /// 执行游戏操作
         /// </summary>
-        /// <returns></returns>
-        private void ExecuteGameActions()
+        /// <returns>成功提交了一个操作时返回 true</returns>
+        private bool ExecuteGameActions()
         {
             try
             {
@@ -722,7 +786,7 @@ namespace HsBgAI.Ai
                     if (!action.Invoke()) continue;
 
                     LogPrintUtils.Info(Utils.GetCallingMethod(), $"{action.Method.Name} <== 成功");
-                    return;
+                    return true;
                 }
 
                 // 无操作可执行
@@ -731,12 +795,14 @@ namespace HsBgAI.Ai
                     LogPrintUtils.Info(Utils.GetCallingMethod(), "等待回合结束...");
                     _hasOpitonToDo = false;
                 }
+                return false;
             }
             catch (NullReferenceException ex)
             {
                 LogPrintUtils.Exception(Utils.GetCallingMethod(), ex);
                 LogPrintUtils.Info(Utils.GetCallingMethod(), "状态异常，切换到对战回合");
                 _nextState = GameBattleState.BATTLE_TURN;
+                return false;
             }
         }
 
@@ -934,6 +1000,11 @@ namespace HsBgAI.Ai
             LogPrintUtils.Warning(Utils.GetCallingMethod(),
                 $"结算未完成（{reason}，第 {_gameOverStuckTimes} 次，已持续 {stuckFor.TotalSeconds:F0} 秒）");
 
+            // 把卡死次数与原因写入 Monitor，中控可直接据此判定「结算空转」，无需再扫日志
+            gameInfo.StuckCount = _gameOverStuckTimes;
+            gameInfo.LastError = $"结算未完成（{reason}，第 {_gameOverStuckTimes} 次）";
+            SaveGameInfoSync();
+
             if (!_ignoreStaleGameOver && _gameOverStuckTimes >= GameOverStuckLimit)
             {
                 _ignoreStaleGameOver = true;
@@ -955,9 +1026,61 @@ namespace HsBgAI.Ai
         /// </summary>
         private void ClearGameOverStuck()
         {
+            var hadVisibleState = _gameOverStuckTimes != 0 || gameInfo.StuckCount != 0
+                || !string.IsNullOrEmpty(gameInfo.LastError);
             _gameOverStuckTimes = 0;
             _gameOverStuckSince = DateTime.MinValue;
             _ignoreStaleGameOver = false;
+            if (hadVisibleState)
+            {
+                gameInfo.StuckCount = 0;
+                gameInfo.LastError = "";
+                SaveGameInfoSync();
+            }
+        }
+
+        /// <summary>
+        /// 刷新 Monitor JSON 里给中控做诊断的字段（State / LastProgressAt / StuckCount / Paused）。
+        /// stateChanged=true 时更新 LastProgressAt；只在该字段确实变化时落盘，避免主循环每轮重写文件。
+        /// </summary>
+        public void RefreshMonitorDiagnostics(bool stateChanged)
+        {
+            var changed = false;
+            var stateText = Utils.TranslateBattleGroundState(_state);
+            if (gameInfo.State != stateText)
+            {
+                gameInfo.State = stateText;
+                changed = true;
+            }
+            if (gameInfo.Paused != HsBgAI.paused)
+            {
+                gameInfo.Paused = HsBgAI.paused;
+                changed = true;
+            }
+            if (gameInfo.StuckCount != _gameOverStuckTimes)
+            {
+                gameInfo.StuckCount = _gameOverStuckTimes;
+                changed = true;
+            }
+            if (stateChanged && !HsBgAI.paused)
+            {
+                gameInfo.LastProgressAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss");
+                changed = true;
+            }
+            if (changed)
+                SaveGameInfoSync();
+        }
+
+        /// <summary>
+        /// 记录最近一次异常到 Monitor（内容相同不重复落盘）
+        /// </summary>
+        public void SetMonitorError(string error)
+        {
+            error = error ?? "";
+            if (gameInfo.LastError == error) return;
+            gameInfo.LastError = error;
+            gameInfo.StuckCount = _gameOverStuckTimes;
+            SaveGameInfoSync();
         }
 
         /// <summary>
@@ -981,6 +1104,14 @@ namespace HsBgAI.Ai
         public GameInfo GetGameInfo()
         {
             GameInfo newObj = new GameInfo();
+            // 保留给中控诊断/命令通道用的字段
+            newObj.State = gameInfo.State;
+            newObj.LastProgressAt = gameInfo.LastProgressAt;
+            newObj.StuckCount = gameInfo.StuckCount;
+            newObj.LastError = gameInfo.LastError;
+            newObj.Paused = HsBgAI.paused;
+            newObj.CommandAckSeq = gameInfo.CommandAckSeq;
+            newObj.LastCommand = gameInfo.LastCommand;
             NetCache netCacheData = NetCache.Get();
             var gold = (int)(ServiceManager.Get<CurrencyManager>()?.GetBalance(CurrencyType.GOLD) ?? 0);
             if (netCacheData != null)

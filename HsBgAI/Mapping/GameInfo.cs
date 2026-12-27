@@ -32,6 +32,22 @@ namespace HsBgAI.Mapping
         /// <summary>旅途任务列表（Seasonal Player Journey / SPJ，任务说明 / 进度 / 奖励）</summary>
         public System.Collections.Generic.List<QuestInfo> JourneyQuests = new System.Collections.Generic.List<QuestInfo>();
 
+        // 以下为给中控（HsBot）做状态/健康诊断用的字段；插件是 Monitor JSON 的唯一写入方
+        /// <summary>当前状态机状态（如「我方回合」「游戏结束」）</summary>
+        public string State = "";
+        /// <summary>最近一次状态推进时间（yyyy-MM-dd HH:mm:ss）；暂停时不更新</summary>
+        public string LastProgressAt = "";
+        /// <summary>连续结算未完成次数（与插件内部卡死计数一致）</summary>
+        public int StuckCount = 0;
+        /// <summary>最近一次错误/结算未完成原因；恢复正常后清空</summary>
+        public string LastError = "";
+        /// <summary>是否处于中控命令暂停状态</summary>
+        public bool Paused = false;
+        /// <summary>最后已执行的命令 Seq，用于持久化命令去重（防止重启后重复执行旧命令）</summary>
+        public long CommandAckSeq = 0;
+        /// <summary>最后执行的命令名（调试用）</summary>
+        public string LastCommand = "";
+
         private long _allRunTime = 0;
         private int _perHourXp = 0;
         private int _allGetXp = 0;

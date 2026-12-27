@@ -15,6 +15,15 @@ namespace HsBgAI.Tools
 {
     public class Utils
     {
+        /// <summary>
+        /// 新版炉石自带的 Newtonsoft.Json 是精简版，缺少 SerializeObject(object, Formatting) 重载，
+        /// 统一改用仍保留的 SerializeObject(object, JsonSerializerSettings) 并在这里固定缩进格式。
+        /// </summary>
+        public static readonly JsonSerializerSettings IndentedJsonSettings = new JsonSerializerSettings
+        {
+            Formatting = Formatting.Indented
+        };
+
         /// <summary>Application.Quit 之后等待多久再强制结束进程（毫秒）</summary>
         private const int ForceKillDelayMs = 2500;
 
@@ -146,7 +155,8 @@ namespace HsBgAI.Tools
                     gameInfo.TemporarilyClosed = HsBgAI.temporarilyClosed;
 
                     LogPrintUtils.Info(GetCallingMethod(), $"保存异常信息到Monitor{HsBgAI.monitorSuffix}.json");
-                    WriteTextAtomic(jsonFile, JsonConvert.SerializeObject(gameInfo, Formatting.Indented));
+                    // 新版炉石自带的 Newtonsoft.Json 是精简版，没有 SerializeObject(object, Formatting) 重载
+                    WriteTextAtomic(jsonFile, JsonConvert.SerializeObject(gameInfo, Utils.IndentedJsonSettings));
                 }
             }
             catch (Exception ex)

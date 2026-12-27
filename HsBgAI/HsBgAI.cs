@@ -41,6 +41,10 @@ namespace HsBgAI
         public static bool xpChangedFirstSave = false;
         public static bool endGameScreenFirstSave = false;
         public static bool temporarilyClosed = false;
+        /// <summary>中控命令设置为 true 时暂停 AI 操作（保持对局/连接），由 Resume 命令或 F9 启停解除</summary>
+        public static bool paused = false;
+        /// <summary>插件实例，供命令服务调用暂停/恢复逻辑</summary>
+        public static HsBgAI Instance { get; private set; }
         private static bool isRunning = true;
         private readonly HelpOverlay _helpOverlay = new HelpOverlay();
 
@@ -71,6 +75,7 @@ namespace HsBgAI
         /// </summary>
         private void Awake()
         {
+            Instance = this;
             if (ArguUtils.Instance.Exists("hsunitid"))
                 hsUnitID = ArguUtils.Instance.Single("hsunitid");
             monitorSuffix = string.IsNullOrEmpty(hsUnitID) ? "" : $"-{hsUnitID}";
@@ -103,6 +108,8 @@ namespace HsBgAI
             LogPrintUtils.Info($"{PluginInfo.PLUGIN_GUID}.Start".PadRight(40), $"插件 {PluginInfo.PLUGIN_NAME} 启动成功......");
             // 每天 05:00 抓取官网刷新版本起止时间（PluginInfo.GAME_VERSION_*）
             GameVersionService.Instance.Start();
+            // 实时双向通道（本地回环 TCP）：状态/心跳推送 + 命令即时到达
+            PluginChannelServer.Start();
         }
 
         /// <summary>
@@ -110,6 +117,15 @@ namespace HsBgAI
         /// </summary>
         private void Update()
         {
+            // 中控命令通道（Command-{hsunitid}.json），内部 0.5 秒节流
+            try { PluginCommandService.Poll(); }
+            catch (Exception ex) { LogPrintUtils.Exception($"{PluginInfo.PLUGIN_GUID}.Update".PadRight(40), ex); }
+            // 账号专属状态文件（Status-{hsunitid}.json）：5 秒心跳、状态变化立即写
+            PluginStatusService.Update();
+            // 实时通道：执行中控命令并推送状态/心跳（通道不可用时不影响文件通道）
+            try { PluginChannelServer.Update(); }
+            catch (Exception ex) { LogPrintUtils.Exception($"{PluginInfo.PLUGIN_GUID}.Update".PadRight(40), ex); }
+
             if (Input.GetKeyUp(KeyCode.F9))
             {
                 var mainProcess = MainProcess.Instance;
@@ -119,14 +135,17 @@ namespace HsBgAI
                     UIStatus.Get().AddInfo("停止战旗AI...", 5f * Time.timeScale);
                     stopwatch.Stop();
                     mainProcess.Running = false;
+                    paused = false;
                     enableAutoRun.Value = false;
                     // 重置首次启动标记，否则再开启「自动运行」时不会自动开始
                     hasBegan = false;
+                    mainProcess.RefreshMonitorDiagnostics(false);
                 }
                 else
                 {
                     LogPrintUtils.Info($"{PluginInfo.PLUGIN_GUID}.Update".PadRight(40), "启动战旗AI...");
                     UIStatus.Get().AddInfo("启动战旗AI...", 5f * Time.timeScale);
+                    paused = false;
                     stopwatch.Restart();
                     mainProcess.Running = true;
                     mainProcess.Start().Forget();
@@ -176,7 +195,7 @@ namespace HsBgAI
             {
                 loginCompleted = true;
             }
-            if (GameMgr.Get() != null && loginCompleted && !hasBegan && enableAutoRun.Value)
+            if (GameMgr.Get() != null && loginCompleted && !hasBegan && enableAutoRun.Value && !paused)
             {
                 LogPrintUtils.Info($"{PluginInfo.PLUGIN_GUID}.Update".PadRight(40), "开始启动AI...");
                 UIStatus.Get().AddInfo("开始启动战旗AI!", 5f * Time.timeScale);
@@ -194,11 +213,36 @@ namespace HsBgAI
         private static void LogStartException(Exception ex)
             => LogPrintUtils.Exception($"{PluginInfo.PLUGIN_GUID}.Update".PadRight(40), ex);
         /// <summary>
+        /// 中控命令：暂停挂机（AI 主循环保留但不推进状态机，不改变 enableAutoRun 配置）
+        /// </summary>
+        public void PauseByCommand()
+        {
+            paused = true;
+            stopwatch.Stop();
+            LogPrintUtils.Info($"{PluginInfo.PLUGIN_GUID}.Command".PadRight(40), "收到中控命令：暂停挂机");
+            try { UIStatus.Get().AddInfo("收到中控命令：暂停挂机", 5f * Time.timeScale); } catch { }
+        }
+
+        /// <summary>
+        /// 中控命令：恢复挂机（清除暂停标记；若主循环仍在运行则恢复计时）
+        /// </summary>
+        public void ResumeByCommand()
+        {
+            paused = false;
+            LogPrintUtils.Info($"{PluginInfo.PLUGIN_GUID}.Command".PadRight(40), "收到中控命令：恢复挂机");
+            try { UIStatus.Get().AddInfo("收到中控命令：恢复挂机", 5f * Time.timeScale); } catch { }
+            if (MainProcess.Instance.Running)
+                stopwatch.Restart();
+        }
+
+        /// <summary>
         /// 插件卸载
         /// </summary>
         private void OnDestroy()
         {
+            if (ReferenceEquals(Instance, this)) Instance = null;
             enableAutoRun.Value = false;
+            PluginChannelServer.Stop();
             GameVersionService.Instance.Stop();
             LogPrintUtils.Info($"{PluginInfo.PLUGIN_GUID}.OnDestroy".PadRight(40), $"插件 {PluginInfo.PLUGIN_NAME} 卸载成功......");
             PatchManager.UnPatchAll();
