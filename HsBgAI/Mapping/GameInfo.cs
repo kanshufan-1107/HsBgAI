@@ -29,6 +29,8 @@ namespace HsBgAI.Mapping
         public System.Collections.Generic.List<QuestInfo> DailyQuests = new System.Collections.Generic.List<QuestInfo>();
         /// <summary>每周任务列表（任务说明 / 进度 / 奖励）</summary>
         public System.Collections.Generic.List<QuestInfo> WeeklyQuests = new System.Collections.Generic.List<QuestInfo>();
+        /// <summary>旅途任务列表（Seasonal Player Journey / SPJ，任务说明 / 进度 / 奖励）</summary>
+        public System.Collections.Generic.List<QuestInfo> JourneyQuests = new System.Collections.Generic.List<QuestInfo>();
 
         private long _allRunTime = 0;
         private int _perHourXp = 0;

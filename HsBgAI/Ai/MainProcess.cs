@@ -103,7 +103,7 @@ namespace HsBgAI.Ai
                     var json = Utils.ReadAllTextShared(JsonFilePath);
                     var jsonObj = JObject.Parse(json);
                     // 兼容过渡版本把任务存成字符串的 Monitor 文件，避免反序列化失败导致历史统计读不回来
-                    foreach (var key in new[] { "DailyQuests", "WeeklyQuests" })
+                    foreach (var key in new[] { "DailyQuests", "WeeklyQuests", "JourneyQuests" })
                     {
                         if (jsonObj[key] != null && jsonObj[key].Type != JTokenType.Array)
                             jsonObj.Remove(key);
@@ -115,6 +115,7 @@ namespace HsBgAI.Ai
                         gameInfo.AllGetXp = gameInfoObj.AllGetXp;
                         gameInfo.DailyQuests = gameInfoObj.DailyQuests ?? new List<QuestInfo>();
                         gameInfo.WeeklyQuests = gameInfoObj.WeeklyQuests ?? new List<QuestInfo>();
+                        gameInfo.JourneyQuests = gameInfoObj.JourneyQuests ?? new List<QuestInfo>();
                     }
                     LogPrintUtils.Info(Utils.GetCallingMethod(), "游戏信息加载成功");
                 }
@@ -1027,6 +1028,9 @@ namespace HsBgAI.Ai
                 newObj.DailyQuests = dailyQuests.Count > 0 ? dailyQuests : (gameInfo.DailyQuests ?? new List<QuestInfo>());
                 var weeklyQuests = BotUtils.GetQuestInfos(Assets.QuestPool.QuestPoolType.WEEKLY);
                 newObj.WeeklyQuests = weeklyQuests.Count > 0 ? weeklyQuests : (gameInfo.WeeklyQuests ?? new List<QuestInfo>());
+                // 旅途任务（SPJ）：读取成功但当前没有旅途任务时存空列表（活动结束后要能消失），读取失败才沿用旧值
+                var journeyQuests = BotUtils.GetJourneyQuestInfos(out var journeyOk);
+                newObj.JourneyQuests = journeyOk ? journeyQuests : (gameInfo.JourneyQuests ?? new List<QuestInfo>());
             }
             return newObj;
         }

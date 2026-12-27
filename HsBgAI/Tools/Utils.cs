@@ -131,7 +131,7 @@ namespace HsBgAI.Tools
                         string jsonStr = ReadAllTextShared(jsonFile);
                         // 兼容过渡版本把任务存成字符串的 Monitor 文件，避免反序列化失败导致错误标志写不进去
                         var jsonObj = JObject.Parse(jsonStr);
-                        foreach (var key in new[] { "DailyQuests", "WeeklyQuests" })
+                        foreach (var key in new[] { "DailyQuests", "WeeklyQuests", "JourneyQuests" })
                         {
                             if (jsonObj[key] != null && jsonObj[key].Type != JTokenType.Array)
                                 jsonObj.Remove(key);
@@ -331,7 +331,8 @@ namespace HsBgAI.Tools
                 string cardId = cardGroup.Key;
 
                 // 获取金卡分解价值，排除金卡分解价值为1的卡牌
-                CraftingManager.Get().TryGetCardSellValue(cardId, TAG_PREMIUM.GOLDEN, out int goldenSellValue);
+                // 新版接口多了 variantId 参数，0 表示默认卡牌变体
+                CraftingManager.Get().TryGetCardSellValue(cardId, TAG_PREMIUM.GOLDEN, 0, out int goldenSellValue);
 
                 // 排除分解价值为1的卡牌（通常是基础卡牌）
                 if (goldenSellValue <= 1) continue;
@@ -343,8 +344,8 @@ namespace HsBgAI.Tools
                 bool isLegendary = cardDef.GetRarity() == TAG_RARITY.LEGENDARY;
 
                 // 获取各种品质的卡牌数量
-                int normalCount = CollectionManager.Get().GetNumCopiesInCollection(cardId, TAG_PREMIUM.NORMAL);
-                int goldenCount = CollectionManager.Get().GetNumCopiesInCollection(cardId, TAG_PREMIUM.GOLDEN);
+                int normalCount = CollectionManager.Get().GetNumCopiesInCollection(cardId, TAG_PREMIUM.NORMAL, 0);
+                int goldenCount = CollectionManager.Get().GetNumCopiesInCollection(cardId, TAG_PREMIUM.GOLDEN, 0);
                     
                 // 判断是否需要分解金卡
                 int goldenDisenchantCount = 0;
@@ -397,16 +398,16 @@ namespace HsBgAI.Tools
                 bool isLegendary = cardDef?.GetRarity() == TAG_RARITY.LEGENDARY;
 
                 // 计算粉尘价值
-                CraftingManager.Get().TryGetCardSellValue(transaction.CardID, TAG_PREMIUM.GOLDEN, out int goldenSellValue);
+                CraftingManager.Get().TryGetCardSellValue(transaction.CardID, TAG_PREMIUM.GOLDEN, 0, out int goldenSellValue);
                 int sellValue = -(goldenSellValue * transaction.GoldenDisenchantCount);
                 totalSell += -sellValue;
                 disenchantCount += transaction.GoldenDisenchantCount;
 
                 // 获取当前收藏数量
-                int numNormalCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.NORMAL);
-                int numGoldenCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.GOLDEN);
-                int numSignatureCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.SIGNATURE);
-                int numDiamondCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.DIAMOND);
+                int numNormalCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.NORMAL, 0);
+                int numGoldenCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.GOLDEN, 0);
+                int numSignatureCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.SIGNATURE, 0);
+                int numDiamondCopies = CollectionManager.Get().GetNumCopiesInCollection(transaction.CardID, TAG_PREMIUM.DIAMOND, 0);
 
                 // 发送分解请求
                 network.CraftingTransaction(transaction, sellValue,

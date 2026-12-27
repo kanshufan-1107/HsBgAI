@@ -500,6 +500,104 @@ namespace HsBgAI.Tools
             return quests;
         }
 
+        /// <summary>
+        /// 获取当前进行中的「旅途」任务（Seasonal Player Journey / SPJ，任务说明 / 进度 / 奖励）。
+        /// 旅途任务不在每日/每周任务池里，需要从 SpjManager 的 NetCache 状态逐个 story
+        /// 调 SpjUtils.CreateMissionDataModelFromState 构建数据模型。
+        /// 读取成功时 ok=true（没有旅途任务时列表为空）；数据未就绪或异常时 ok=false，由调用方沿用上一次结果。
+        /// </summary>
+        public static List<QuestInfo> GetJourneyQuestInfos(out bool ok)
+        {
+            var quests = new List<QuestInfo>();
+            ok = false;
+            try
+            {
+                SpjManager spjManager = SpjManager.Get();
+                if (spjManager == null) return quests;
+                var spjState = spjManager.GetNetCacheSpjState();
+                if (spjState?.Stories == null) return quests;
+
+                ok = true;
+                var anyError = false;
+                foreach (var storyState in spjState.Stories.Values.OrderBy(s => s?.StoryId ?? 0))
+                {
+                    if (storyState == null) continue;
+                    try
+                    {
+                        var model = SpjUtils.CreateMissionDataModelFromState(storyState);
+                        if (model == null) continue;
+
+                        // 已完成/已结算的旅途故事不再展示；选择下一个任务/可领奖的状态保留并标注
+                        var state = model.MissionState;
+                        if (state == SpjMissionState.COMPLETED
+                            || state == SpjMissionState.FINALIZED
+                            || state == SpjMissionState.INVALID)
+                            continue;
+
+                        var nameText = CleanQuestCell(model.Name);
+                        var descText = CleanQuestCell(model.Description);
+                        string desc;
+                        if (nameText.Length == 0) desc = descText;
+                        else if (descText.Length == 0) desc = nameText;
+                        else if (descText.IndexOf(nameText, StringComparison.Ordinal) >= 0) desc = descText;
+                        else desc = $"{nameText}：{descText}";
+                        if (desc.Length == 0) desc = "旅途任务";
+
+                        // 进度：各 StatProgress 的 "当前/目标"（Validator 的 AND/OR 项也带一段文本），用空格连接
+                        var progressParts = new List<string>();
+                        if (model.Stats != null)
+                        {
+                            foreach (var stat in model.Stats)
+                            {
+                                if (stat?.ProgressText == null || stat.ProgressText.Count == 0) continue;
+                                var text = CleanQuestCell(stat.ProgressText[0]);
+                                if (text.Length > 0) progressParts.Add(text);
+                            }
+                        }
+                        var progress = string.Join(" ", progressParts);
+                        var stateText = state switch
+                        {
+                            SpjMissionState.SELECTION_AVAILABLE => "待选择任务",
+                            SpjMissionState.COMPLETION_AVAILABLE_SUCCESS => "可领奖",
+                            SpjMissionState.COMPLETION_AVAILABLE_FAILURE => "已失败，待确认",
+                            _ => ""
+                        };
+                        if (progress.Length == 0)
+                            progress = stateText.Length > 0 ? stateText : "进行中";
+                        else if (stateText.Length > 0)
+                            progress += $"（{stateText}）";
+
+                        var rewards = new List<string>();
+                        if (model.MissionRewards != null)
+                        {
+                            foreach (var rewardList in model.MissionRewards)
+                            {
+                                var rewardText = CleanQuestCell(rewardList?.Description);
+                                if (rewardText.Length > 0 && !rewards.Contains(rewardText))
+                                    rewards.Add(rewardText);
+                            }
+                        }
+                        var reward = rewards.Count > 0 ? string.Join("、", rewards) : "—";
+
+                        quests.Add(new QuestInfo { Description = desc, Progress = progress, Reward = reward });
+                    }
+                    catch (Exception ex)
+                    {
+                        anyError = true;
+                        LogPrintUtils.Warning(Utils.GetCallingMethod(),
+                            $"读取旅途任务失败（story={storyState.StoryId}, mission={storyState.MissionId}）：{ex.Message}");
+                    }
+                }
+                if (anyError) ok = false;
+            }
+            catch (Exception ex)
+            {
+                ok = false;
+                LogPrintUtils.Warning(Utils.GetCallingMethod(), $"获取旅途任务失败：{ex.Message}");
+            }
+            return quests;
+        }
+
         /// <summary>清理任务表格单元格：去首尾空白、换行和竖线（避免破坏 Markdown 表格）。</summary>
         private static string CleanQuestCell(string text)
             => (text ?? "").Trim().Replace("\r", " ").Replace("\n", " ").Replace("|", "｜");
