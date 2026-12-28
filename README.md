@@ -1,4 +1,4 @@
-﻿# HsBgAI
+﻿# HearthstoneAI
 
 炉石传说**酒馆战棋自动对战**插件，基于 BepInEx 5 开发（net48 / x64）。
 
@@ -77,7 +77,7 @@
 ## 构建
 
 ```powershell
-dotnet build HsBgAI.sln -c Release
+dotnet build HearthstoneAI.sln -c Release
 ```
 
 产物：`HsBgAI\bin\Release\net48\HsBgAI.dll`
