@@ -27,6 +27,7 @@ namespace HsBgAI.Mapping
     {
         public bool UpdateRequired = false;
         public bool TemporarilyClosed = false;
+        /// <summary>连续「无法通过暴雪战网服务进行登录」次数（跨重启累计，登录成功后清零）</summary>
         public int Level = 0;
         public int Xp = 0;
         public int XpNeeded = 0;
