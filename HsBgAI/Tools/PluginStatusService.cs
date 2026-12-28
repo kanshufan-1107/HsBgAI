@@ -72,6 +72,24 @@ namespace HsBgAI.Tools
         }
 
         /// <summary>
+        /// 立即写一次状态文件（不依赖 Update 的每帧检查与心跳节流），
+        /// 用于暂封/更新等退出路径，确保中控立刻从 Status 读到标志。
+        /// 只能在 Unity 主线程调用。
+        /// </summary>
+        public static void ForceWrite()
+        {
+            try
+            {
+                var mp = MainProcess.Instance;
+                WriteNow(mp, mp.gameInfo);
+            }
+            catch (Exception ex)
+            {
+                LogPrintUtils.Warning(LogTag.PadRight(40), $"写状态文件失败：{ex.Message}");
+            }
+        }
+
+        /// <summary>
         /// 组装状态 JSON（Status 文件与实时通道共用同一份字段）。
         /// 只能在 Unity 主线程调用（读取 MainProcess.Instance 与游戏字段）。
         /// </summary>

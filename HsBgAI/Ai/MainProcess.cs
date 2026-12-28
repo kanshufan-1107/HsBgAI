@@ -127,6 +127,11 @@ namespace HsBgAI.Ai
                         gameInfo.LastError = gameInfoObj.LastError ?? "";
                         gameInfo.CommandAckSeq = gameInfoObj.CommandAckSeq;
                         gameInfo.LastCommand = gameInfoObj.LastCommand ?? "";
+                        // 恢复暂封/更新标志：重启插件后如果中控还没处理，标志不能被内存默认值覆盖掉
+                        gameInfo.TemporarilyClosed = gameInfoObj.TemporarilyClosed;
+                        HsBgAI.temporarilyClosed = gameInfoObj.TemporarilyClosed;
+                        gameInfo.UpdateRequired = gameInfoObj.UpdateRequired;
+                        HsBgAI.updateRequired = gameInfoObj.UpdateRequired;
                     }
                     LogPrintUtils.Info(Utils.GetCallingMethod(), "游戏信息加载成功");
                 }
